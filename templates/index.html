@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub Repo Explorer</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --text: #142033;
+      --muted: #546179;
+      --accent: #0b63f6;
+      --border: #d8e0ed;
+      --error: #c42929;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      background: radial-gradient(circle at top right, #e9f2ff, var(--bg) 45%);
+      color: var(--text);
+    }
+
+    .wrap {
+      max-width: 1050px;
+      margin: 24px auto;
+      padding: 0 16px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(24, 44, 76, 0.07);
+    }
+
+    .controls {
+      display: grid;
+      gap: 10px;
+      grid-template-columns: 1fr 170px auto;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    select, button {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 14px;
+    }
+
+    button {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
+
+    .grid {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .list {
+      max-height: 540px;
+      overflow: auto;
+      padding-right: 4px;
+    }
+
+    .item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 10px;
+      cursor: pointer;
+      background: #fff;
+    }
+
+    .item:hover { border-color: var(--accent); }
+    .item.active { border-color: var(--accent); background: #f0f6ff; }
+
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #eaf0fa;
+      color: #21436b;
+      margin-bottom: 6px;
+    }
+
+    .meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .panel-title {
+      margin: 0 0 12px;
+      font-size: 18px;
+    }
+
+    .explain-title {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+
+    .muted { color: var(--muted); }
+    .error { color: var(--error); font-size: 13px; margin-top: 8px; }
+
+    @media (max-width: 840px) {
+      .grid { grid-template-columns: 1fr; }
+      .controls { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>GitHub Issues & PR Explainer</h1>
+    <p class="muted">Choose a repository, load open issues/PRs, then click one item to get an explanation.</p>
+
+    <div class="card">
+      <div class="controls">
+        <select id="repoSelect">
+          <option value="">Loading repositories...</option>
+        </select>
+        <select id="providerSelect">
+          <option value="auto">AI: Auto</option>
+          <option value="groq">AI: Groq</option>
+          <option value="gemini">AI: Gemini</option>
+        </select>
+        <button id="loadBtn" type="button">Load Items</button>
+      </div>
+      <div id="topError" class="error"></div>
+    </div>
+
+    <div class="grid" style="margin-top: 16px;">
+      <div class="card">
+        <h2 class="panel-title">Open Issues & PRs</h2>
+        <div id="items" class="list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="panel-title">Explanation</h2>
+        <h3 id="explainTitle" class="explain-title muted">Select an item</h3>
+        <div id="explainBody" class="muted">The explanation will appear here.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const repoSelect = document.getElementById("repoSelect");
+    const providerSelect = document.getElementById("providerSelect");
+    const loadBtn = document.getElementById("loadBtn");
+    const itemsEl = document.getElementById("items");
+    const topError = document.getElementById("topError");
+    const explainTitle = document.getElementById("explainTitle");
+    const explainBody = document.getElementById("explainBody");
+
+    let activeNode = null;
+
+    async function apiGet(url) {
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Request failed");
+      }
+      return data;
+    }
+
+    async function apiPost(url, body) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Request failed");
+      }
+      return data;
+    }
+
+    function clearError() {
+      topError.textContent = "";
+    }
+
+    function setError(message) {
+      topError.textContent = message;
+    }
+
+    async function loadRepos() {
+      clearError();
+      try {
+        const repos = await apiGet("/api/repos");
+        repoSelect.innerHTML = "";
+        if (!repos.length) {
+          repoSelect.innerHTML = "<option value=''>No repositories available</option>";
+          return;
+        }
+
+        repoSelect.innerHTML = "<option value=''>Select a repository</option>";
+        repos.forEach((repo) => {
+          const opt = document.createElement("option");
+          opt.value = `${repo.owner}/${repo.name}`;
+          opt.textContent = repo.full_name;
+          repoSelect.appendChild(opt);
+        });
+      } catch (err) {
+        setError(err.message);
+        repoSelect.innerHTML = "<option value=''>Failed to load repositories</option>";
+      }
+    }
+
+    function renderItems(items) {
+      itemsEl.innerHTML = "";
+      explainTitle.textContent = "Select an item";
+      explainTitle.className = "explain-title muted";
+      explainBody.textContent = "The explanation will appear here.";
+      explainBody.className = "muted";
+      activeNode = null;
+
+      if (!items.length) {
+        itemsEl.innerHTML = "<p class='muted'>No open issues or PRs for this repo.</p>";
+        return;
+      }
+
+      items.forEach((item) => {
+        const node = document.createElement("div");
+        node.className = "item";
+        node.innerHTML = `
+          <div class="badge">${item.type.toUpperCase()}</div>
+          <div>${item.title}</div>
+          <div class="meta">#${item.id || "-"} ${item.html_url ? "| Click to explain" : ""}</div>
+        `;
+
+        node.addEventListener("click", async () => {
+          if (activeNode) activeNode.classList.remove("active");
+          node.classList.add("active");
+          activeNode = node;
+
+          explainTitle.textContent = item.title;
+          explainTitle.className = "explain-title";
+          explainBody.textContent = "Generating explanation...";
+          explainBody.className = "muted";
+
+          try {
+            const result = await apiPost("/api/explain", {
+              title: item.title,
+              body: item.body || "",
+              type: item.type || "item",
+              provider: providerSelect.value
+            });
+            const providerLabel = result.provider ? `[${result.provider.toUpperCase()}] ` : "";
+            explainBody.textContent = `${providerLabel}${result.summary || "No explanation generated."}`;
+            explainBody.className = "";
+          } catch (err) {
+            explainBody.textContent = err.message;
+            explainBody.className = "error";
+          }
+        });
+
+        itemsEl.appendChild(node);
+      });
+    }
+
+    loadBtn.addEventListener("click", async () => {
+      clearError();
+      const selected = repoSelect.value;
+      if (!selected) {
+        setError("Please select a repository first.");
+        return;
+      }
+
+      const [owner, repo] = selected.split("/");
+      if (!owner || !repo) {
+        setError("Invalid repository selection.");
+        return;
+      }
+
+      loadBtn.disabled = true;
+      loadBtn.textContent = "Loading...";
+      itemsEl.innerHTML = "<p class='muted'>Loading repository items...</p>";
+
+      try {
+        const items = await apiGet(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/items`);
+        renderItems(items);
+      } catch (err) {
+        setError(err.message);
+        itemsEl.innerHTML = "<p class='error'>Failed to load issues/PRs.</p>";
+      } finally {
+        loadBtn.disabled = false;
+        loadBtn.textContent = "Load Items";
+      }
+    });
+
+    loadRepos();
+  </script>
+</body>
+</html>
